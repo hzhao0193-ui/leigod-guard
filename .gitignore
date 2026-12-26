@@ -3,3 +3,7 @@ logs/
 __pycache__/
 *.pyc
 assets/*.ico
+build/
+dist/
+*.spec
+*.zip

@@ -15,11 +15,11 @@ from config_store import (
     APP_DIR,
     AppConfig,
     LOG_PATH,
+    build_self_command,
     get_config_mtime,
     is_autostart_enabled,
     is_leigod_running,
     load_config,
-    resolve_pythonw,
     save_config,
     set_autostart,
     setup_logging,
@@ -547,11 +547,9 @@ class TrayApp:
         threading.Thread(target=worker, daemon=True).start()
 
     def _spawn_script(self, *args: str) -> None:
-        pythonw = resolve_pythonw()
-        script = str(APP_DIR / "leigod_guard.py")
         try:
             subprocess.Popen(
-                [pythonw, script, *args],
+                build_self_command(*args),
                 cwd=str(APP_DIR),
                 close_fds=True,
             )

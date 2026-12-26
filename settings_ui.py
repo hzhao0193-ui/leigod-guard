@@ -12,10 +12,10 @@ import webbrowser
 from config_store import (
     APP_DIR,
     AppConfig,
+    build_self_command,
     is_autostart_enabled,
     is_leigod_running,
     load_config,
-    resolve_pythonw,
     save_config,
     set_autostart,
     setup_logging,
@@ -327,10 +327,8 @@ class SettingsApp:
             messagebox.showerror("保存失败", str(exc), parent=self.root)
 
     def _start_tray(self) -> None:
-        pythonw = resolve_pythonw()
-        script = str(APP_DIR / "leigod_guard.py")
         try:
-            subprocess.Popen([pythonw, script, "--tray"], cwd=str(APP_DIR), close_fds=True)
+            subprocess.Popen(build_self_command("--tray"), cwd=str(APP_DIR), close_fds=True)
             self.hint_var.set("已启动/确保托盘守护在后台运行，请查看右下角系统托盘。")
         except Exception as exc:
             messagebox.showerror("启动失败", str(exc), parent=self.root)

@@ -13,7 +13,8 @@ import sys
 import tempfile
 import winreg
 
-APP_DIR = Path(__file__).resolve().parent
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+APP_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
 LOG_DIR = APP_DIR / "logs"
 LOG_PATH = LOG_DIR / "leigod_guard.log"
@@ -110,7 +111,16 @@ def get_config_mtime(path: Path | None = None) -> float:
         return 0.0
 
 
+def build_self_command(*args: str) -> list[str]:
+    """Return argv to launch this app (works both from source and PyInstaller exe)."""
+    if IS_FROZEN:
+        return [str(Path(sys.executable).resolve()), *args]
+    return [resolve_pythonw(), str(APP_DIR / "leigod_guard.py"), *args]
+
+
 def build_autostart_command() -> str:
+    if IS_FROZEN:
+        return f'"{Path(sys.executable).resolve()}" --tray'
     pythonw = resolve_pythonw()
     script = APP_DIR / "leigod_guard.py"
     return f'"{pythonw}" "{script}" --tray'
