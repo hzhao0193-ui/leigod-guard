@@ -15,7 +15,7 @@
 
 ### 第 1 步：下载并解压
 1. 打开右侧或点击这里进入下载页：[**前往 Releases 最新版本下载**](https://github.com/hzhao0193-ui/leigod-guard/releases/latest)
-2. 在页面下方的 **Assets** 里点击下载 **`LeigodGuard-v1.0.0-win64.zip`**
+2. 在页面下方的 **Assets** 里点击下载 **`LeigodGuard-v1.0.1-win64.zip`**
 3. 把压缩包**完整解压**到一个你平时不会乱删的文件夹里（例如 `D:\LeigodGuard`）
 
 > ⚠️ 请先解压再双击，**不要直接在压缩包里运行**。

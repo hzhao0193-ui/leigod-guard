@@ -39,7 +39,7 @@ class _FakeResponse:
 class TestLeigodApi(unittest.TestCase):
     def test_pause_time_success_code_0(self) -> None:
         with patch(
-            "leigod_api.urllib.request.urlopen",
+            "leigod_api._open_url",
             return_value=_FakeResponse(json.dumps({"code": 0, "msg": "操作成功"})),
         ):
             res = leigod_api.pause_time("tok_123")
@@ -50,7 +50,7 @@ class TestLeigodApi(unittest.TestCase):
 
     def test_pause_time_already_paused_code_400803(self) -> None:
         with patch(
-            "leigod_api.urllib.request.urlopen",
+            "leigod_api._open_url",
             return_value=_FakeResponse(json.dumps({"code": 400803, "msg": "账号已经停止加速"})),
         ):
             res = leigod_api.pause_time("tok_123")
@@ -60,7 +60,7 @@ class TestLeigodApi(unittest.TestCase):
 
     def test_pause_time_expired_token_code_400006(self) -> None:
         with patch(
-            "leigod_api.urllib.request.urlopen",
+            "leigod_api._open_url",
             return_value=_FakeResponse(json.dumps({"code": 400006, "msg": "账号未登录"})),
         ):
             res = leigod_api.pause_time("tok_old")
@@ -71,13 +71,14 @@ class TestLeigodApi(unittest.TestCase):
     def test_pause_time_fallback_to_nn_domain(self) -> None:
         called_urls: list[str] = []
 
-        def fake_urlopen(req, timeout=0):
+        def fake_open(req, timeout=0, use_proxy=False):
             called_urls.append(req.full_url)
+            self.assertFalse(use_proxy)
             if "webapi.leigod.com" in req.full_url:
                 raise urllib.error.URLError("primary down")
             return _FakeResponse(json.dumps({"code": 0, "msg": "ok"}))
 
-        with patch("leigod_api.urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("leigod_api._open_url", side_effect=fake_open):
             res = leigod_api.pause_time("tok_123", timeout=4.0)
 
         self.assertTrue(res.ok)
@@ -85,10 +86,69 @@ class TestLeigodApi(unittest.TestCase):
         self.assertIn("webapi.leigod.com", called_urls[0])
         self.assertIn("webapi.nn.com", called_urls[1])
 
+    def test_direct_connection_first_even_with_system_proxy(self) -> None:
+        attempts: list[tuple[str, bool]] = []
+
+        def fake_open(req, timeout=0, use_proxy=False):
+            attempts.append((req.full_url, use_proxy))
+            return _FakeResponse(json.dumps({"code": 0, "msg": "ok"}))
+
+        with (
+            patch("leigod_api.urllib.request.getproxies", return_value={"https": "http://127.0.0.1:7890"}),
+            patch("leigod_api._open_url", side_effect=fake_open),
+        ):
+            res = leigod_api.pause_time("tok_123", timeout=4.0)
+
+        self.assertTrue(res.ok)
+        self.assertEqual(len(attempts), 1)
+        self.assertFalse(attempts[0][1])
+
+    def test_proxy_fallback_after_direct_failure(self) -> None:
+        attempts: list[tuple[str, bool]] = []
+
+        def fake_open(req, timeout=0, use_proxy=False):
+            attempts.append((req.full_url, use_proxy))
+            if not use_proxy:
+                raise urllib.error.URLError("direct failed")
+            return _FakeResponse(json.dumps({"code": 0, "msg": "ok via proxy"}))
+
+        with (
+            patch("leigod_api.urllib.request.getproxies", return_value={"https": "http://127.0.0.1:7890"}),
+            patch("leigod_api._open_url", side_effect=fake_open),
+        ):
+            res = leigod_api.pause_time("tok_123", timeout=4.0)
+
+        self.assertTrue(res.ok)
+        self.assertEqual(len(attempts), 3)
+        self.assertFalse(attempts[0][1])
+        self.assertFalse(attempts[1][1])
+        self.assertTrue(attempts[2][1])
+        self.assertIn("webapi.leigod.com", attempts[2][0])
+
+    def test_pause_time_retries_transient_error(self) -> None:
+        calls = 0
+
+        def fake_open(req, timeout=0, use_proxy=False):
+            nonlocal calls
+            calls += 1
+            if calls <= 2:
+                raise urllib.error.URLError("transient teardown blip")
+            return _FakeResponse(json.dumps({"code": 0, "msg": "ok on retry"}))
+
+        with (
+            patch("leigod_api.time.sleep", return_value=None),
+            patch("leigod_api.urllib.request.getproxies", return_value={}),
+            patch("leigod_api._open_url", side_effect=fake_open),
+        ):
+            res = leigod_api.pause_time("tok_123", timeout=4.0, retries=2)
+
+        self.assertTrue(res.ok)
+        self.assertEqual(calls, 3)
+
     def test_pause_time_both_hosts_fail(self) -> None:
-        with patch(
-            "leigod_api.urllib.request.urlopen",
-            side_effect=urllib.error.URLError("offline"),
+        with (
+            patch("leigod_api.urllib.request.getproxies", return_value={}),
+            patch("leigod_api._open_url", side_effect=urllib.error.URLError("offline")),
         ):
             res = leigod_api.pause_time("tok_123", timeout=2.0)
         self.assertFalse(res.ok)
@@ -104,7 +164,7 @@ class TestLeigodApi(unittest.TestCase):
             },
         }
         with patch(
-            "leigod_api.urllib.request.urlopen",
+            "leigod_api._open_url",
             return_value=_FakeResponse(json.dumps(paused_payload)),
         ):
             status = leigod_api.get_user_info("tok_123")
@@ -121,7 +181,7 @@ class TestLeigodApi(unittest.TestCase):
             },
         }
         with patch(
-            "leigod_api.urllib.request.urlopen",
+            "leigod_api._open_url",
             return_value=_FakeResponse(json.dumps(running_payload)),
         ):
             status = leigod_api.get_user_info("tok_123")
@@ -132,7 +192,7 @@ class TestLeigodApi(unittest.TestCase):
 
     def test_get_user_info_expired(self) -> None:
         with patch(
-            "leigod_api.urllib.request.urlopen",
+            "leigod_api._open_url",
             return_value=_FakeResponse(json.dumps({"code": 400007, "msg": "登录已过期"})),
         ):
             status = leigod_api.get_user_info("tok_old")
@@ -146,7 +206,7 @@ class TestLeigodApi(unittest.TestCase):
 
     def test_login_with_password_success(self) -> None:
         body = json.dumps({"code": 0, "data": {"login_info": {"account_token": "tok_new"}}})
-        with patch("leigod_api.urllib.request.urlopen", return_value=_FakeResponse(body)):
+        with patch("leigod_api._open_url", return_value=_FakeResponse(body)):
             res = leigod_api.login_with_password("13800138000", "secret")
         self.assertTrue(res.ok)
         self.assertEqual(res.account_token, "tok_new")
@@ -160,7 +220,7 @@ class TestLeigodApi(unittest.TestCase):
             hdrs=None,  # type: ignore[arg-type]
             fp=io.BytesIO(b"<html>blocked</html>"),
         )
-        with patch("leigod_api.urllib.request.urlopen", side_effect=err):
+        with patch("leigod_api._open_url", side_effect=err):
             res = leigod_api.login_with_password("13800138000", "secret")
         self.assertFalse(res.ok)
         self.assertTrue(res.needs_captcha)
@@ -249,6 +309,29 @@ class TestShutdownHook(unittest.TestCase):
         self.assertEqual(seen, [("tok_xyz", 4.5)])
         self.assertEqual(new_ts, 500.0)
         self.assertIn("自动暂停成功", msg)
+
+    def test_shutdown_pause_failure_does_not_update_ts(self) -> None:
+        calls = 0
+
+        def fake_pause(token: str, timeout: float):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return leigod_api.PauseResult(ok=False, message="WinError 10061")
+            return leigod_api.PauseResult(ok=True, already_paused=False, message="暂停成功")
+
+        cfg = config_store.AppConfig(account_token="tok_xyz", pause_on_shutdown=True)
+        ok1, msg1, ts1 = win_tray.handle_shutdown_pause(cfg, last_ts=0.0, now=500.0, pause_fn=fake_pause)
+        self.assertFalse(ok1)
+        self.assertEqual(ts1, 0.0)
+        self.assertIn("失败", msg1)
+
+        # Simulated WM_ENDSESSION 1s later must retry instead of skipping.
+        ok2, msg2, ts2 = win_tray.handle_shutdown_pause(cfg, last_ts=ts1, now=501.0, pause_fn=fake_pause)
+        self.assertTrue(ok2)
+        self.assertEqual(ts2, 501.0)
+        self.assertEqual(calls, 2)
+        self.assertIn("自动暂停成功", msg2)
 
 
 if __name__ == "__main__":

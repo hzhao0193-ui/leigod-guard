@@ -165,10 +165,12 @@ def handle_shutdown_pause(
     cfg: AppConfig,
     last_ts: float,
     now: float,
-    pause_fn: Callable[[str, float], leigod_api.PauseResult] = leigod_api.pause_time,
+    pause_fn: Callable[..., leigod_api.PauseResult] = leigod_api.pause_time,
     dedupe_seconds: float = 30.0,
+    timeout_override: float | None = None,
+    retries: int = 2,
 ) -> tuple[bool, str, float]:
-    """Execute pre-shutdown pause with deduplication.
+    """Execute pre-shutdown pause with deduplication (only dedupes after success).
 
     Returns (handled_ok, summary_message, updated_last_ts).
     """
@@ -187,8 +189,12 @@ def handle_shutdown_pause(
         logger.warning(msg)
         return False, msg, now
 
+    effective_timeout = cfg.shutdown_timeout_sec if timeout_override is None else timeout_override
     start = time.monotonic()
-    result = pause_fn(cfg.account_token, timeout=cfg.shutdown_timeout_sec)
+    if pause_fn is leigod_api.pause_time:
+        result = pause_fn(cfg.account_token, timeout=effective_timeout, retries=retries)
+    else:
+        result = pause_fn(cfg.account_token, timeout=effective_timeout)
     elapsed_ms = int((time.monotonic() - start) * 1000)
 
     if result.ok:
@@ -197,9 +203,10 @@ def handle_shutdown_pause(
         logger.info("%s | detail=%s", msg, result.message)
         return True, msg, now
 
+    # Do NOT advance last_ts on failure so WM_ENDSESSION gets a chance to retry.
     msg = f"关机前暂停失败（耗时 {elapsed_ms}ms）：{result.message}"
     logger.warning(msg)
-    return False, msg, now
+    return False, msg, last_ts
 
 
 def _configure_win32_apis():
@@ -673,7 +680,11 @@ class TrayApp:
             try:
                 self.cfg = load_config()
                 _, _, self.last_shutdown_pause_ts = handle_shutdown_pause(
-                    self.cfg, self.last_shutdown_pause_ts, time.time()
+                    self.cfg,
+                    self.last_shutdown_pause_ts,
+                    time.time(),
+                    timeout_override=max(self.cfg.shutdown_timeout_sec, 4.0),
+                    retries=2,
                 )
             except Exception as exc:
                 logger.exception("WM_QUERYENDSESSION exception: %s", exc)
@@ -687,7 +698,11 @@ class TrayApp:
                 try:
                     self.cfg = load_config()
                     _, _, self.last_shutdown_pause_ts = handle_shutdown_pause(
-                        self.cfg, self.last_shutdown_pause_ts, time.time()
+                        self.cfg,
+                        self.last_shutdown_pause_ts,
+                        time.time(),
+                        timeout_override=3.0,
+                        retries=1,
                     )
                 except Exception as exc:
                     logger.exception("WM_ENDSESSION exception: %s", exc)

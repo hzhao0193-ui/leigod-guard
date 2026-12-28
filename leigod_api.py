@@ -121,13 +121,25 @@ def _format_expiry_text(data: dict[str, Any]) -> str:
     return "未知"
 
 
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _open_url(req: urllib.request.Request, timeout: float, use_proxy: bool = False):
+    """Open URL directly (bypassing Windows/env proxy) by default, or via system proxy."""
+    if use_proxy:
+        return urllib.request.urlopen(req, timeout=timeout)
+    return _DIRECT_OPENER.open(req, timeout=timeout)
+
+
 def _post_json(
     path: str,
     payload: dict[str, Any],
     timeout: float = 5.0,
     include_common_params: bool = True,
+    retries: int = 1,
+    allow_proxy_fallback: bool = True,
 ) -> tuple[int, dict[str, Any] | None, str]:
-    """POST JSON with automatic fallback from webapi.leigod.com to webapi.nn.com.
+    """POST JSON directly first (bypassing system proxy), with fallback across hosts and optional proxy fallback.
 
     Returns (http_status, parsed_json_or_none, error_or_raw_text).
     """
@@ -145,42 +157,64 @@ def _post_json(
 
     last_status = 0
     last_error = "网络请求失败"
+    rounds = max(1, int(retries))
 
-    for idx, host in enumerate(HOSTS):
-        url = f"{host}{path}{query}"
+    def _attempt(url: str, host_timeout: float, use_proxy: bool) -> tuple[bool, int, dict[str, Any] | None, str]:
         req = urllib.request.Request(url, data=body, headers=DEFAULT_HEADERS, method="POST")
-        host_timeout = timeouts[min(idx, len(timeouts) - 1)]
         try:
-            with urllib.request.urlopen(req, timeout=host_timeout) as resp:
+            with _open_url(req, timeout=host_timeout, use_proxy=use_proxy) as resp:
                 status = getattr(resp, "status", 200)
                 raw_text = resp.read().decode("utf-8", errors="replace")
                 try:
                     parsed = json.loads(raw_text)
                     if isinstance(parsed, dict):
-                        return status, parsed, ""
-                    return status, None, raw_text[:300]
+                        return True, status, parsed, ""
+                    return True, status, None, raw_text[:300]
                 except json.JSONDecodeError:
-                    return status, None, raw_text[:300]
+                    return True, status, None, raw_text[:300]
         except urllib.error.HTTPError as exc:
-            last_status = exc.code
             raw_text = ""
             try:
                 raw_text = exc.read().decode("utf-8", errors="replace")
             except Exception:
                 pass
             if exc.code >= 500:
-                last_error = f"服务器错误 HTTP {exc.code}"
-                continue
+                return False, exc.code, None, f"服务器错误 HTTP {exc.code}"
             try:
                 parsed = json.loads(raw_text)
                 if isinstance(parsed, dict):
-                    return exc.code, parsed, ""
+                    return True, exc.code, parsed, ""
             except json.JSONDecodeError:
                 pass
-            return exc.code, None, raw_text[:300] or f"HTTP {exc.code}"
+            return True, exc.code, None, raw_text[:300] or f"HTTP {exc.code}"
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            last_error = f"网络连接异常: {exc}"
-            continue
+            via = "代理" if use_proxy else "直连"
+            return False, 0, None, f"网络连接异常({via}): {exc}"
+
+    # 1. Always try direct connection across hosts (avoids dead localhost proxy during shutdown).
+    for round_idx in range(rounds):
+        if round_idx > 0:
+            time.sleep(0.35)
+        for idx, host in enumerate(HOSTS):
+            url = f"{host}{path}{query}"
+            host_timeout = timeouts[min(idx, len(timeouts) - 1)]
+            done, status, parsed, err = _attempt(url, host_timeout, use_proxy=False)
+            if done:
+                return status, parsed, err
+            if status:
+                last_status = status
+            last_error = err
+
+    # 2. If direct failed everywhere and a system/env proxy is configured, try primary host once via proxy.
+    if allow_proxy_fallback and urllib.request.getproxies():
+        proxy_timeout = min(2.0, per_host_timeout)
+        url = f"{HOSTS[0]}{path}{query}"
+        done, status, parsed, err = _attempt(url, proxy_timeout, use_proxy=True)
+        if done:
+            return status, parsed, err
+        if status:
+            last_status = status
+        last_error = err
 
     return last_status, None, last_error
 
@@ -250,7 +284,7 @@ def get_user_info(account_token: str, timeout: float = 5.0) -> UserStatus:
     )
 
 
-def pause_time(account_token: str, timeout: float = 4.0) -> PauseResult:
+def pause_time(account_token: str, timeout: float = 4.0, retries: int = 1) -> PauseResult:
     """Pause Leigod acceleration time. Treats code 400803 as already paused (success)."""
     token = (account_token or "").strip()
     if not token:
@@ -260,6 +294,7 @@ def pause_time(account_token: str, timeout: float = 4.0) -> PauseResult:
         "/api/user/pause",
         {"account_token": token, "lang": "zh_CN"},
         timeout=timeout,
+        retries=retries,
     )
     if data is None:
         return PauseResult(ok=False, code=status or None, message=err or "接口返回非 JSON 数据")
